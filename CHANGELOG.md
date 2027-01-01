@@ -3,6 +3,34 @@
 All notable changes to `tonggeret` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Changed
+- HTTP middleware records requests that match no route as `path="unmatched"`
+  (was the raw path) and non-standard methods as `method="OTHER"`. Any client
+  could create unlimited series before. Update dashboards that filter on raw
+  404 paths.
+- Cold file names have microsecond precision
+  (`metrics_cold_<UTC %Y%m%dT%H%M%S%6f>.parquet`); they still sort by time.
+
+### Fixed
+- Compaction removed rows from Fjall before the Parquet file was published, so
+  a crash or failed export lost them. Rows are now removed only after the file
+  is synced and renamed.
+- Two exports in the same second overwrote each other, and calling
+  `spawn_compaction_task` twice ran two loops.
+- Reusing a metric name with a different number of labels panicked; with
+  different keys, values went to the wrong label. Such samples are now dropped
+  with a warning, and label order no longer matters.
+- Long non-ASCII label values or request paths panicked when truncated.
+- Negative counter increments panicked in debug builds; negative, NaN and
+  infinite increments are now dropped from Prometheus.
+- Axum `track_visitors` counted each new connection as a new visitor when
+  `X-Forwarded-For` was absent, because the key included the client port.
+- `shutdown()` could hang if the writer was stalled with a full channel.
+- `Config::default()` was rejected by `init`; it now equals `default_light()`.
+- NaN and infinite samples were exported to Parquet as `0.0`; they are now NaN.
+
 ## [0.4.0] - 2027-01-01
 
 ### Changed (breaking)

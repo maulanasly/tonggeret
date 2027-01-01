@@ -126,7 +126,7 @@ impl Default for PrometheusConfig {
 }
 
 /// Top-level configuration passed to [`crate::init`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Bounded channel capacity between hot path and Fjall writer.
     /// Default `16_384`. When full, samples are **dropped** and counted in
@@ -136,6 +136,13 @@ pub struct Config {
     pub fjall: Option<FjallConfig>,
     /// Prometheus registry tuning.
     pub prometheus: PrometheusConfig,
+}
+
+impl Default for Config {
+    /// Same as [`Config::default_light`].
+    fn default() -> Self {
+        Self::default_light()
+    }
 }
 
 impl Config {
@@ -195,5 +202,15 @@ impl Config {
             db.validate()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        assert!(Config::default().validate().is_ok());
     }
 }

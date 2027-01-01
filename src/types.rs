@@ -119,8 +119,8 @@ pub fn sanitize_metric_name(name: &str) -> String {
     out
 }
 
-/// Sanitize label keys like metric names, truncate keys to 128 chars and
-/// values to 256 chars, drop empty keys, cap at 16 pairs to bound
+/// Sanitize label keys like metric names, truncate keys to 128 bytes and
+/// values to 256 bytes (never splitting a character), drop empty keys, cap at 16 pairs to bound
 /// cardinality/memory per observation.
 #[must_use]
 pub fn sanitize_labels(labels: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -140,7 +140,9 @@ pub fn sanitize_labels(labels: Vec<(String, String)>) -> Vec<(String, String)> {
             }
             let mut val = v;
             if val.len() > MAX_VAL {
-                val.truncate(MAX_VAL);
+                // `truncate` panics inside a multi-byte character.
+                let end = (0..=MAX_VAL).rev().find(|&i| val.is_char_boundary(i));
+                val.truncate(end.unwrap_or(0));
             }
             Some((key, val))
         })
@@ -174,5 +176,12 @@ mod tests {
         let labels = vec![("k".to_string(), "x".repeat(300))];
         let out = sanitize_labels(labels);
         assert_eq!(out[0].1.len(), 256);
+    }
+
+    #[test]
+    fn truncates_on_char_boundary() {
+        let labels = vec![("k".to_string(), format!("x{}", "é".repeat(200)))];
+        let out = sanitize_labels(labels);
+        assert_eq!(out[0].1, format!("x{}", "é".repeat(127)));
     }
 }

@@ -107,3 +107,73 @@ fn insert_scan_compact_purge_and_read_parquet() {
     }
     assert_eq!(rows, 1);
 }
+
+fn insert_stale(handles: &tonggeret::storage::FjallHandles, ts: u64, value: f64) {
+    let entry = MetricEntry::new("stale", value, MetricType::Gauge, vec![]);
+    handles
+        .partition
+        .insert(encode_key(ts, 0, &entry.name), encode_value(&entry))
+        .unwrap();
+}
+
+fn cold_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().contains("metrics_cold_"))
+        .collect()
+}
+
+fn read_values(path: &std::path::Path) -> Vec<f64> {
+    let file = std::fs::File::open(path).unwrap();
+    parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap()
+        .build()
+        .unwrap()
+        .flat_map(|batch| {
+            batch
+                .unwrap()
+                .column(2)
+                .as_any()
+                .downcast_ref::<arrow::array::Float64Array>()
+                .unwrap()
+                .values()
+                .to_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn rapid_passes_never_overwrite_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = test_config(dir.path());
+    let handles = tonggeret::storage::open_handles(&cfg).unwrap();
+    for pass in 0..5 {
+        insert_stale(&handles, pass, 1.0);
+        assert_eq!(run_compaction_once_blocking(&cfg, &handles).unwrap(), 1);
+    }
+    assert_eq!(cold_files(&cfg.cold_dir()).len(), 5);
+}
+
+#[test]
+fn undecodable_keys_are_purged_without_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = test_config(dir.path());
+    let handles = tonggeret::storage::open_handles(&cfg).unwrap();
+    handles.partition.insert("0-bad-key", "{}").unwrap();
+    assert_eq!(run_compaction_once_blocking(&cfg, &handles).unwrap(), 0);
+    assert_eq!(handles.partition.len().unwrap(), 0);
+    assert_eq!(cold_files(&cfg.cold_dir()).len(), 0);
+}
+
+#[test]
+fn non_finite_values_export_as_nan_not_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = test_config(dir.path());
+    let handles = tonggeret::storage::open_handles(&cfg).unwrap();
+    insert_stale(&handles, 1, f64::NAN);
+    run_compaction_once_blocking(&cfg, &handles).unwrap();
+    let values = read_values(&cold_files(&cfg.cold_dir())[0]);
+    assert!(values.len() == 1 && values[0].is_nan(), "{values:?}");
+}

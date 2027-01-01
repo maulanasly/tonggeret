@@ -23,12 +23,12 @@ use axum::{
 /// Record `http_requests_total` + `http_request_duration_ms` for each request.
 ///
 /// Uses the route template (`MatchedPath`, e.g. `/users/:id`) when available
-/// to keep label cardinality bounded; falls back to the raw path (truncated
-/// to 128 chars).
+/// to keep label cardinality bounded; requests matching no route are recorded
+/// as [`UNMATCHED_PATH`](super::UNMATCHED_PATH).
 pub async fn track(req: Request, next: Next) -> Response {
-    let method = req.method().as_str().to_owned();
+    let method = super::method_label(req.method().as_str()).to_owned();
     let path = req.extensions().get::<MatchedPath>().map_or_else(
-        || truncate_path(req.uri().path()),
+        || super::UNMATCHED_PATH.to_owned(),
         |m| m.as_str().to_owned(),
     );
     let start = Instant::now();
@@ -93,7 +93,8 @@ pub async fn track_visitors(req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map_or_else(|| "direct".to_string(), |c| c.0.to_string());
+        // IP only: the port changes with every connection.
+        .map_or_else(|| "direct".to_string(), |c| c.0.ip().to_string());
     let key = crate::visitors::visitor_key(forwarded, &peer, user_agent);
     let _ = crate::visitors::observe_visitor(&key, &region);
     next.run(req).await
@@ -119,15 +120,6 @@ pub async fn prometheus_handler() -> impl IntoResponse {
             format!("metrics unavailable: {e}"),
         )
             .into_response(),
-    }
-}
-
-fn truncate_path(p: &str) -> String {
-    const MAX: usize = 128;
-    if p.len() > MAX {
-        p[..MAX].to_string()
-    } else {
-        p.to_string()
     }
 }
 

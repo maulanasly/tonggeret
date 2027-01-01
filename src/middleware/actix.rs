@@ -67,11 +67,11 @@ where
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let service = Rc::clone(&self.service);
-        let method = req.method().as_str().to_owned();
+        let method = super::method_label(req.method().as_str()).to_owned();
         // Prefer the registered resource pattern (`/users/{id}`) to bound cardinality.
         let path = req
             .match_pattern()
-            .unwrap_or_else(|| truncate_path(req.path()));
+            .unwrap_or_else(|| super::UNMATCHED_PATH.to_owned());
         let start = Instant::now();
 
         Box::pin(async move {
@@ -204,14 +204,5 @@ pub async fn prometheus_handler() -> HttpResponse {
             .content_type("text/plain; version=0.0.4; charset=utf-8")
             .body(body),
         Err(e) => HttpResponse::ServiceUnavailable().body(format!("metrics unavailable: {e}")),
-    }
-}
-
-fn truncate_path(p: &str) -> String {
-    const MAX: usize = 128;
-    if p.len() > MAX {
-        p[..MAX].to_string()
-    } else {
-        p.to_string()
     }
 }

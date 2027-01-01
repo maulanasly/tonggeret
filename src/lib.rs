@@ -88,7 +88,7 @@
 //! Keep labels bounded: the middleware records route *templates*
 //! (`MatchedPath`, e.g. `/users/:id`), never raw IDs, user IDs, or tokens.
 //! Names are sanitized to `[a-zA-Z_:][a-zA-Z0-9_:]*`, values truncated to
-//! 256 chars, at most 16 pairs per observation (see [`types`]).
+//! 256 bytes, at most 16 pairs per observation (see [`types`]).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
