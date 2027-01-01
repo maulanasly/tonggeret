@@ -33,13 +33,13 @@ Docs: [`docs.rs/tonggeret`](https://docs.rs/tonggeret) · Changelog: [`CHANGELOG
 
 ```toml
 # Prometheus + Axum (defaults, fast build)
-tonggeret = "0.4"
+tonggeret = "0.5"
 
 # Dual-mode with embedded Fjall + Parquet (pure Rust, no system deps)
-tonggeret = { version = "0.4", features = ["fjall-backend"] }
+tonggeret = { version = "0.5", features = ["fjall-backend"] }
 
 # Actix-web instead of / in addition to Axum
-tonggeret = { version = "0.4", default-features = false, features = ["actix", "prometheus-exporter"] }
+tonggeret = { version = "0.5", default-features = false, features = ["actix", "prometheus-exporter"] }
 ```
 
 Requires Rust **1.85+** (edition 2024, MSRV enforced in CI). The `actix` feature needs Rust 1.89+ for Actix releases without known vulnerabilities. License: **MIT** ([`LICENSE-MIT`](LICENSE-MIT)).

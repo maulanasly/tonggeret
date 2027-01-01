@@ -3,7 +3,7 @@
 All notable changes to `tonggeret` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.5.0] - 2027-01-01
 
 ### Changed
 - HTTP middleware records requests that match no route as `path="unmatched"`
