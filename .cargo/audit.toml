@@ -3,9 +3,8 @@
 # Only advisories with no MSRV-compatible fix are ignored here, each with a
 # justification and a revisit condition. Everything fixable is fixed via
 # `cargo update` instead (e.g. `prometheus 0.14` for `RUSTSEC-2024-0437`).
-# Informational warnings (`paste` unmaintained, `lexical-core` unsound via
-# `arrow`/`parquet 50`) do not fail the audit and are tracked via Dependabot
-# majors (`arrow 54`, `parquet 51`), not here.
+# Informational warnings (`chrono` unmaintained, also required by `arrow`) do
+# not fail the audit and are not listed here.
 
 [advisories]
 ignore = [

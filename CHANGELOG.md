@@ -3,6 +3,25 @@
 All notable changes to `tonggeret` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.4.0] - Unreleased
+
+### Changed (breaking)
+- `fjall-backend` uses Arrow and Parquet 59 (was 50). `storage::arrow_schema()`
+  returns an Arrow 59 type, so callers that use it need the same major version.
+  The cold file columns and `SCHEMA_VERSION` are unchanged: DuckDB-Wasm 0.9.1 (the
+  one in `tonggeret-dashboard`) read the same 12,345 rows from files written by
+  0.3.1 and by this version.
+- Arrow and Parquet are built with only the features used here (`arrow`, `zstd`).
+  A crate that relied on `tonggeret` to turn on others, such as `snap`, must now
+  enable them itself.
+- `chrono` is no longer pinned to `=0.4.38`.
+
+### Security
+- Removes `thrift 0.17` (RUSTSEC-2026-0435) and fixes `arrow-data`
+  (RUSTSEC-2026-0442). `Cargo.lock` is updated within Rust 1.85 for the rest.
+- Still open: `chrono` is unmaintained (RUSTSEC-2026-0543) and Arrow depends on it;
+  eight advisories in the optional `actix` feature need Rust 1.89 or a new `cookie`.
+
 ## [0.3.1] - 2026-09-18
 
 ### Changed
