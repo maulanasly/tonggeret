@@ -7,7 +7,9 @@
 //!   updates are lock-free atomics inside the `prometheus` crate. The read
 //!   guard is dropped before observing.
 //! * Same-name / different-label-keys is rejected with a `tracing::warn!`
-//!   (Prometheus requires consistent label names per metric).
+//!   (Prometheus requires consistent label names per metric). Label *order*
+//!   may differ between call sites.
+//! * Nothing here panics on bad input: an unusable sample is dropped.
 
 #[cfg(feature = "prometheus-exporter")]
 use std::collections::HashMap;
@@ -18,6 +20,7 @@ use std::sync::RwLock;
 use prometheus::{
     Counter, CounterVec, Encoder, GaugeVec, HistogramOpts, HistogramVec, Opts, Registry,
     TextEncoder,
+    core::{Collector, MetricVec, MetricVecBuilder},
 };
 
 #[cfg(feature = "prometheus-exporter")]
@@ -26,14 +29,25 @@ use crate::{
     types::MetricEntry,
 };
 
+/// A registered collector plus the label names it was created with.
+#[cfg(feature = "prometheus-exporter")]
+#[derive(Debug, Clone)]
+struct Registered<V> {
+    vec: V,
+    label_names: std::sync::Arc<[String]>,
+}
+
+#[cfg(feature = "prometheus-exporter")]
+type Collectors<V> = RwLock<HashMap<String, Registered<V>>>;
+
 /// Thread-safe Prometheus registry wrapper.
 #[cfg(feature = "prometheus-exporter")]
 #[derive(Debug)]
 pub struct PromRegistry {
     registry: Registry,
-    counters: RwLock<HashMap<String, CounterVec>>,
-    gauges: RwLock<HashMap<String, GaugeVec>>,
-    histograms: RwLock<HashMap<String, HistogramVec>>,
+    counters: Collectors<CounterVec>,
+    gauges: Collectors<GaugeVec>,
+    histograms: Collectors<HistogramVec>,
     dropped_total: Counter,
     default_buckets: Vec<f64>,
 }
@@ -95,185 +109,122 @@ impl PromRegistry {
 
     // -- internals ---------------------------------------------------------
 
-    fn label_refs(names: &[String]) -> Vec<&str> {
-        names.iter().map(String::as_str).collect()
-    }
-
-    fn values_refs(values: &[String]) -> Vec<&str> {
-        values.iter().map(String::as_str).collect()
-    }
-
     fn observe_counter(&self, entry: &MetricEntry) {
-        let (names, values) = crate::types::label_names_and_values(&entry.labels);
-        let vec = self.ensure_counter(&entry.name, &names);
-        if let Some(v) = vec {
-            // Counters accept fractional increments via f64 in the `prometheus` crate.
-            v.with_label_values(&Self::values_refs(&values))
-                .inc_by(entry.value);
+        // The `prometheus` crate asserts on negative increments, and a
+        // NaN/infinite one would corrupt the total for good.
+        if !entry.value.is_finite() || entry.value < 0.0 {
+            tracing::warn!(
+                metric = entry.name,
+                value = entry.value,
+                "counter increment must be finite and non-negative; sample dropped"
+            );
+            return;
+        }
+        let metric = self.metric(&self.counters, entry, |opts, names| {
+            CounterVec::new(opts, names)
+        });
+        if let Some(m) = metric {
+            m.inc_by(entry.value);
         }
     }
 
     fn observe_gauge(&self, entry: &MetricEntry) {
-        let (names, values) = crate::types::label_names_and_values(&entry.labels);
-        let vec = self.ensure_gauge(&entry.name, &names);
-        if let Some(v) = vec {
-            v.with_label_values(&Self::values_refs(&values))
-                .set(entry.value);
+        let metric = self.metric(&self.gauges, entry, |opts, names| {
+            GaugeVec::new(opts, names)
+        });
+        if let Some(m) = metric {
+            m.set(entry.value);
         }
     }
 
     fn observe_histogram(&self, entry: &MetricEntry) {
-        let (names, values) = crate::types::label_names_and_values(&entry.labels);
-        let vec = self.ensure_histogram(&entry.name, &names);
-        if let Some(v) = vec {
-            v.with_label_values(&Self::values_refs(&values))
-                .observe(entry.value);
+        let metric = self.metric(&self.histograms, entry, |opts, names| {
+            let opts = HistogramOpts::from(opts).buckets(self.default_buckets.clone());
+            HistogramVec::new(opts, names)
+        });
+        if let Some(m) = metric {
+            m.observe(entry.value);
         }
     }
 
-    fn ensure_counter(&self, name: &str, label_names: &[String]) -> Option<CounterVec> {
-        // Fast path: read lock only.
-        if let Ok(map) = self.counters.read() {
-            if let Some(v) = map.get(name) {
-                if label_names_match(v, label_names) {
-                    return Some(v.clone());
-                }
-                tracing::warn!(
-                    metric = name,
-                    "label key mismatch for counter; sample dropped (register once with stable keys)"
-                );
-                return None;
-            }
-        }
-        // Slow path: create + register.
-        let Ok(mut map) = self.counters.write() else {
+    /// Resolve the child metric for `entry`, registering the collector on
+    /// first use. `None` (after a warning) when the sample cannot be recorded.
+    fn metric<B>(
+        &self,
+        collectors: &Collectors<MetricVec<B>>,
+        entry: &MetricEntry,
+        create: impl FnOnce(Opts, &[&str]) -> prometheus::Result<MetricVec<B>>,
+    ) -> Option<B::M>
+    where
+        B: MetricVecBuilder,
+        MetricVec<B>: Collector + Clone + 'static,
+    {
+        let name = entry.name.as_str();
+        // Fast path: read lock only, released before observing.
+        let existing = collectors.read().ok()?.get(name).cloned();
+        let registered = match existing {
+            Some(r) => r,
+            None => self.register(collectors, entry, create)?,
+        };
+        let Some(values) = values_in_order(&registered.label_names, &entry.labels) else {
+            tracing::warn!(
+                metric = name,
+                expected = ?registered.label_names,
+                "label key mismatch; sample dropped (use the same keys at every call site)"
+            );
             return None;
         };
-        if let Some(v) = map.get(name) {
-            return Some(v.clone());
-        }
-        let refs = Self::label_refs(label_names);
-        let opts = Opts::new(name.to_string(), format!("tonggeret counter {name}"));
-        let vec = match CounterVec::new(opts, &refs) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(metric = name, error = %e, "invalid counter definition");
-                return None;
-            }
-        };
-        if let Err(e) = self.registry.register(Box::new(vec.clone())) {
-            tracing::warn!(metric = name, error = %e, "counter registration failed");
-            return None;
-        }
-        map.insert(name.to_string(), vec.clone());
-        Some(vec)
+        registered
+            .vec
+            .get_metric_with_label_values(&values)
+            .map_err(|e| tracing::warn!(metric = name, error = %e, "sample dropped"))
+            .ok()
     }
 
-    fn ensure_gauge(&self, name: &str, label_names: &[String]) -> Option<GaugeVec> {
-        if let Ok(map) = self.gauges.read() {
-            if let Some(v) = map.get(name) {
-                if gauge_labels_match(v, label_names) {
-                    return Some(v.clone());
-                }
-                tracing::warn!(
-                    metric = name,
-                    "label key mismatch for gauge; sample dropped"
-                );
-                return None;
-            }
+    /// Create + register a collector named after `entry`, unless another
+    /// thread got there first.
+    fn register<V: Collector + Clone + 'static>(
+        &self,
+        collectors: &Collectors<V>,
+        entry: &MetricEntry,
+        create: impl FnOnce(Opts, &[&str]) -> prometheus::Result<V>,
+    ) -> Option<Registered<V>> {
+        let name = entry.name.as_str();
+        let mut map = collectors.write().ok()?;
+        if let Some(r) = map.get(name) {
+            return Some(r.clone());
         }
-        let Ok(mut map) = self.gauges.write() else {
-            return None;
+        let names: Vec<&str> = entry.labels.iter().map(|(k, _)| k.as_str()).collect();
+        let opts = Opts::new(name, format!("tonggeret {} {name}", entry.metric_type));
+        let vec = create(opts, &names)
+            .and_then(|v| self.registry.register(Box::new(v.clone())).map(|()| v))
+            .map_err(|e| tracing::warn!(metric = name, error = %e, "metric registration failed"))
+            .ok()?;
+        let registered = Registered {
+            vec,
+            label_names: names.into_iter().map(str::to_owned).collect(),
         };
-        if let Some(v) = map.get(name) {
-            return Some(v.clone());
-        }
-        let refs = Self::label_refs(label_names);
-        let opts = Opts::new(name.to_string(), format!("tonggeret gauge {name}"));
-        let vec = match GaugeVec::new(opts, &refs) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(metric = name, error = %e, "invalid gauge definition");
-                return None;
-            }
-        };
-        if let Err(e) = self.registry.register(Box::new(vec.clone())) {
-            tracing::warn!(metric = name, error = %e, "gauge registration failed");
-            return None;
-        }
-        map.insert(name.to_string(), vec.clone());
-        Some(vec)
-    }
-
-    fn ensure_histogram(&self, name: &str, label_names: &[String]) -> Option<HistogramVec> {
-        if let Ok(map) = self.histograms.read() {
-            if let Some(v) = map.get(name) {
-                if histogram_labels_match(v, label_names) {
-                    return Some(v.clone());
-                }
-                tracing::warn!(
-                    metric = name,
-                    "label key mismatch for histogram; sample dropped"
-                );
-                return None;
-            }
-        }
-        let Ok(mut map) = self.histograms.write() else {
-            return None;
-        };
-        if let Some(v) = map.get(name) {
-            return Some(v.clone());
-        }
-        let refs = Self::label_refs(label_names);
-        let opts = HistogramOpts::new(name.to_string(), format!("tonggeret histogram {name}"))
-            .buckets(self.default_buckets.clone());
-        let vec = match HistogramVec::new(opts, &refs) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(metric = name, error = %e, "invalid histogram definition");
-                return None;
-            }
-        };
-        if let Err(e) = self.registry.register(Box::new(vec.clone())) {
-            tracing::warn!(metric = name, error = %e, "histogram registration failed");
-            return None;
-        }
-        map.insert(name.to_string(), vec.clone());
-        Some(vec)
+        map.insert(name.to_owned(), registered.clone());
+        Some(registered)
     }
 }
 
+/// Label values arranged in the registered name order, or `None` when the
+/// keys differ.
 #[cfg(feature = "prometheus-exporter")]
-fn label_names_match(vec: &CounterVec, names: &[String]) -> bool {
-    // Compare via descriptor string is expensive; instead track by attempting
-    // a zero-label lookup is not possible, so we compare lengths + membership
-    // using the vec's internal desc is unavailable — fall back to checking
-    // that a subsequent `with_label_values` would not panic by verifying
-    // against the stored creation keys is out of scope; we approximate by
-    // accepting any call and letting the prometheus crate assert.
-    //
-    // To keep this honest and panic-free, we instead rely on the fact that
-    // `with_label_values` panics on cardinality mismatch in some versions, so
-    // guard with a catch: compare expected count via `collect` len is too
-    // heavy. Simplest correct guard: store keys in our map key.
-    //
-    // NOTE: our map is keyed by name only, so enforce stability by checking
-    // the vec's desc variable labels through its `collect()` descriptor is
-    // skipped for perf; mismatch surfaces as a prometheus error at observe
-    // time in newer versions. We keep the warn path in callers for future
-    // strictness.
-    let _ = (vec, names);
-    true
-}
-
-#[cfg(feature = "prometheus-exporter")]
-fn gauge_labels_match(_vec: &GaugeVec, _names: &[String]) -> bool {
-    true
-}
-
-#[cfg(feature = "prometheus-exporter")]
-fn histogram_labels_match(_vec: &HistogramVec, _names: &[String]) -> bool {
-    true
+fn values_in_order<'a>(names: &[String], labels: &'a [(String, String)]) -> Option<Vec<&'a str>> {
+    if names.len() != labels.len() {
+        return None;
+    }
+    names
+        .iter()
+        .map(|name| {
+            labels
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        })
+        .collect()
 }
 
 #[cfg(all(test, feature = "prometheus-exporter"))]
@@ -306,5 +257,53 @@ mod tests {
         assert!(text.contains("test_counter_total"));
         assert!(text.contains("test_gauge"));
         assert!(text.contains("test_hist"));
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn mismatched_labels_are_dropped_without_panicking() {
+        for kind in [
+            MetricType::Counter,
+            MetricType::Gauge,
+            MetricType::Histogram,
+        ] {
+            let reg = PromRegistry::new(vec![1.0]).unwrap();
+            reg.update(&MetricEntry::new("m", 1.0, kind, labels(&[("a", "first")])));
+            reg.update(&MetricEntry::new("m", 1.0, kind, vec![]));
+            reg.update(&MetricEntry::new("m", 1.0, kind, labels(&[("b", "wrong")])));
+            let text = reg.gather_text().unwrap();
+            assert!(text.contains(r#"a="first""#), "{text}");
+            assert!(!text.contains("wrong"), "{text}");
+        }
+    }
+
+    #[test]
+    fn label_order_does_not_matter() {
+        let reg = PromRegistry::new(vec![1.0]).unwrap();
+        for pairs in [[("a", "1"), ("b", "2")], [("b", "2"), ("a", "1")]] {
+            reg.update(&MetricEntry::new(
+                "m",
+                1.0,
+                MetricType::Counter,
+                labels(&pairs),
+            ));
+        }
+        let text = reg.gather_text().unwrap();
+        assert!(text.contains(r#"m{a="1",b="2"} 2"#), "{text}");
+    }
+
+    #[test]
+    fn invalid_counter_increments_are_dropped() {
+        let reg = PromRegistry::new(vec![1.0]).unwrap();
+        for value in [2.0, -1.0, f64::NAN, f64::INFINITY] {
+            reg.update(&MetricEntry::new("m", value, MetricType::Counter, vec![]));
+        }
+        assert!(reg.gather_text().unwrap().contains("\nm 2\n"));
     }
 }

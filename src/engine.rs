@@ -238,10 +238,14 @@ pub fn shutdown() -> Result<()> {
     }
 
     // Best-effort synchronous delivery of the sentinel (retry; never block forever).
+    let mut writer_notified = h.tx.is_none();
     if let Some(tx) = &h.tx {
         for _ in 0..100 {
             match tx.try_send(PipelineMsg::Shutdown) {
-                Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+                Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    writer_notified = true;
+                    break;
+                }
                 Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
@@ -249,7 +253,10 @@ pub fn shutdown() -> Result<()> {
         }
     }
 
-    if let Ok(mut guard) = WRITER_JOIN.lock() {
+    // Without the sentinel the writer never exits, so joining would hang.
+    if !writer_notified {
+        tracing::warn!("writer stalled; shutting down without flushing queued samples");
+    } else if let Ok(mut guard) = WRITER_JOIN.lock() {
         if let Some(join) = guard.take() {
             let _ = join.join();
         }
@@ -301,7 +308,10 @@ pub fn spawn_compaction_task(config: &crate::config::FjallConfig) -> bool {
         crate::storage::parquet_exporter::compaction_loop(cfg, handles).await;
     });
     if let Ok(mut guard) = COMPACTION_TASK.lock() {
-        guard.replace(task);
+        // Calling this again restarts the loop instead of running two.
+        if let Some(previous) = guard.replace(task) {
+            previous.abort();
+        }
         return true;
     }
     false

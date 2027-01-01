@@ -162,7 +162,7 @@ JSON payload:
 ### Parquet consumption contract (cold store)
 
 Hourly compaction exports keys older than `retention` (default 24h) into
-`metrics_cold_<UTC %Y%m%dT%H%M%S>.parquet` (ZSTD), then purges exported keys from Fjall.
+`metrics_cold_<UTC %Y%m%dT%H%M%S%6f>.parquet` (ZSTD), then purges exported keys from Fjall.
 
 | Column | Arrow type | Source |
 |--------|-----------|--------|
@@ -180,14 +180,15 @@ WHERE name = 'http_request_duration_ms'
 GROUP BY 1;
 ```
 
-`GET /telemetry/parquet` serves the newest export with HTTP Range-Request support (404 until the first compaction exports a row). Delivery is at-least-once per cold row across crashes (rename-then-purge ordering).
+`GET /telemetry/parquet` serves the newest export with HTTP Range-Request support (404 until the first compaction exports a row). Delivery is at-least-once per cold row across crashes (rename-then-purge ordering); a failed export purges nothing and is retried.
 
 For interactive exploration, open [`examples/embedded_dashboard.html`](examples/embedded_dashboard.html) against a running server — it fetches `/telemetry/parquet` and runs SQL in the browser (via DuckDB-WASM, client-side only).
 
 ## Label cardinality
 
-* Metric/label names are sanitized to `[a-zA-Z_:][a-zA-Z0-9_:]*`; values truncated to 256 chars; max 16 pairs/observation.
-* Middleware uses route templates (`MatchedPath` / `match_pattern`), not raw IDs. Never put user IDs, tokens, or unbounded paths in labels.
+* Metric/label names are sanitized to `[a-zA-Z_:][a-zA-Z0-9_:]*`; values truncated to 256 bytes; max 16 pairs/observation.
+* Middleware uses route templates (`MatchedPath` / `match_pattern`), not raw IDs; requests matching no route share `path="unmatched"` and non-standard methods share `method="OTHER"`.
+* Every call site of a metric must use the same label keys (any order); a mismatched sample is dropped from Prometheus with a warning. Never put user IDs, tokens, or unbounded paths in labels.
 
 ## API guidelines
 
