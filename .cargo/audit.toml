@@ -1,6 +1,6 @@
 # `cargo audit` policy for `tonggeret`.
 #
-# Only advisories with no MSRV-compatible fix are ignored here, each with a
+# Only advisories with no usable upstream fix are ignored here, each with a
 # justification and a revisit condition. Everything fixable is fixed via
 # `cargo update` instead (e.g. `prometheus 0.14` for `RUSTSEC-2024-0437`).
 # Informational warnings (`chrono` unmaintained, also required by `arrow`) do
@@ -15,12 +15,10 @@ ignore = [
     # `fjall-backend` builds are unaffected. Revisit when `actix-http`
     # migrates to `h2 0.4` (re-run `cargo audit`, drop this entry).
     "RUSTSEC-2026-0258",
-    # RUSTSEC-2026-0009: `time 0.3.45` stack-exhaustion DoS (medium, 6.8).
-    # Fix is `>=0.3.47`, but that release requires Rust 1.88, above this
-    # crate's MSRV 1.85 (`Cargo.toml rust-version`). Only reachable via the
-    # optional `actix` feature (`actix-web`/`cookie`); default and
-    # `fjall-backend` builds are unaffected. Revisit on the next MSRV bump:
-    # `cargo update -p time`, verify `cargo test --locked` on the new MSRV,
-    # then drop this entry.
-    "RUSTSEC-2026-0009",
+    # RUSTSEC-2026-0594: `cookie 0.16.2` private-cookie nonces can repeat in
+    # processes that fork. Fix is `>=0.18.3`, but the latest `actix-web`
+    # (4.25.2) still requires `cookie 0.16`. `tonggeret` never creates or reads
+    # cookies, and only the optional `actix` feature pulls this in. Revisit when
+    # `actix-web` moves to `cookie 0.18` (re-run `cargo audit`, drop this entry).
+    "RUSTSEC-2026-0594",
 ]

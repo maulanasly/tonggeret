@@ -19,8 +19,12 @@ All notable changes to `tonggeret` are documented here. Format follows
 ### Security
 - Removes `thrift 0.17` (RUSTSEC-2026-0435) and fixes `arrow-data`
   (RUSTSEC-2026-0442). `Cargo.lock` is updated within Rust 1.85 for the rest.
+- The locked `actix` dependencies move to `actix-web` 4.25 / `actix-http` 3.25,
+  which fixes seven advisories. Those releases need Rust 1.89; default and
+  `fjall-backend` builds still support 1.85.
 - Still open: `chrono` is unmaintained (RUSTSEC-2026-0543) and Arrow depends on it;
-  eight advisories in the optional `actix` feature need Rust 1.89 or a new `cookie`.
+  `actix-web` has no release on a fixed `h2` (RUSTSEC-2026-0258) or `cookie`
+  (RUSTSEC-2026-0594).
 
 ## [0.3.1] - 2026-09-18
 
