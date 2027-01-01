@@ -3,7 +3,7 @@
 All notable changes to `tonggeret` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2027-01-01
 
 ### Changed (breaking)
 - `fjall-backend` uses Arrow and Parquet 59 (was 50). `storage::arrow_schema()`
